@@ -42,6 +42,12 @@ isn't.
 Double-click any text to edit it. `Ctrl + Z` undoes, and OTIS saves as you
 go.
 
+To color just part of a text, like the `92%` in `CPU 92%`, double-click the
+text to edit it, then drag over the part (or double-click a word) and pick a
+color or **B** in the **Style** panel, or click a Palette swatch. In a table,
+double-click a cell and the Style panel changes just that cell; the header
+row has its own colors under **Properties → Header**.
+
 ## 3. Add more screens with tabs
 
 Most apps have more than one screen. The tab bar above the canvas holds them.

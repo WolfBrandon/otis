@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   makeBox, makeText, makeLine, makeBlock, makeCursor, makePaint, makeTable, makeGroup, makeLayer, makeTab,
-  makeProject, uid, bounds, translate, fitText, cloneObject, resizeTable, layoutText, frameInset,
+  makeProject, uid, bounds, translate, fitText, cloneObject, resizeTable, layoutText, frameInset, retext,
 } from './public/js/model.js';
 import { composite } from './public/js/composite.js';
 import { toText, toMarkdown, toAnsi, contentRect } from './public/js/export.js';
@@ -227,12 +227,41 @@ function checkColor(v, palette, notes) {
     + `Slots: ${Object.keys(palette?.colors || {}).join(', ')}.`);
 }
 
+// A span or a cell style from the AI: bold:true and the like go into attrs,
+// and colors are checked.
+function styleSpec(s, palette, notes) {
+  const out = {};
+  for (const [k, v] of Object.entries(s && typeof s === 'object' ? s : {})) {
+    if (ATTR_KEYS.includes(k)) out.attrs = { ...out.attrs, [k]: !!v };
+    else if (k === 'attrs') out.attrs = { ...out.attrs, ...v };
+    else if (k === 'fg' || k === 'bg') { checkColor(v, palette, notes); out[k] = v; }
+    else if (k === 'start' || k === 'end') out[k] = Math.max(0, Math.round(Number(v)) || 0);
+    else if (k === 'spans' && Array.isArray(v)) out.spans = v.map(x => styleSpec(x, palette, notes));
+    else notes.push(`Ignored "${k}" in a style.`);
+  }
+  return out;
+}
+
 // Copy a spec's fields onto `o`, skipping (and noting) fields the type doesn't have.
 function assign(o, spec, palette, notes) {
   for (const [k, v] of Object.entries(spec)) {
     if (HELPER_KEYS.includes(k)) continue;
     if (ATTR_KEYS.includes(k)) { o.attrs = { ...o.attrs, [k]: !!v }; continue; }
     if (k === 'attrs') { o.attrs = { ...o.attrs, ...v }; continue; }
+    if (k === 'spans' && k in o) {
+      if (Array.isArray(v)) o.spans = v.map(x => styleSpec(x, palette, notes));
+      else notes.push('"spans" is a list, e.g. [{"start": 0, "end": 4, "fg": "red"}].');
+      continue;
+    }
+    if (k === 'cellStyles' && k in o) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) { notes.push('"cellStyles" maps "row,col" to a style, e.g. {"1,0": {"fg": "green"}}.'); continue; }
+      o.cellStyles = {};
+      for (const [key, st] of Object.entries(v)) {
+        if (/^\d+,\d+$/.test(key)) o.cellStyles[key] = styleSpec(st, palette, notes);
+        else notes.push(`Ignored cellStyles key "${key}"; keys are "row,col", like "1,0".`);
+      }
+      continue;
+    }
     if (!(k in o)) {
       const hint = (k === 'x' || k === 'y') && (o.type === 'group' || o.type === 'line') ? ' (use "move": [dx, dy])'
         : GUESS[k] in o ? ` (did you mean "${GUESS[k]}"?)` : '';
@@ -438,12 +467,13 @@ const OBJECT_GUIDE = `Coordinates are character cells: x = column, y = row, 0-ba
 - text: x y text; add w (and h) to wrap inside a fixed frame, otherwise it sizes to fit. border(default none) align transparent(true lets spaces show what's underneath, for ASCII art)
 - TextArt (big letters for titles and splash screens): a text object with art {text, font, size} instead of text. font: blocks-3d (default, the solid "ANSI Shadow" look) blocks standard slant shadow script lean block bubble digital mini; size s|m|l (not every font has every size). Change it later with update_objects and a new art
 - line (or "arrow"): points [[x1,y1],[x2,y2],…], each pair joined with one elbow. route(hv = horizontal first | vh) style start end
-- table: x y cells [["NAME","CPU"],["nginx","12%"]] (column widths fit the content; or cols/rows) aligns colWidths rowHeights header(first row bold, line under it) rowLines colLines border headerFg headerBg borderFg padding
+- table: x y cells [["NAME","CPU"],["nginx","12%"]] (column widths fit the content; or cols/rows) aligns colWidths rowHeights header(first row bold, line under it) rowLines colLines border headerFg headerBg borderFg padding cellStyles. fg/bg/attrs style the table's body; the header row has its own headerFg/headerBg. cellStyles styles single cells: {"row,col": {fg, bg, bold…, spans}}, 0-based, row 0 is the header
 - block: x y w h glyph (fills the rectangle: █ ▓ ▒ ░ ▀ ▄ …)
 - cursor: x y glyph blink
 - paint: x y cells [[dx,dy,"char",fg,bg],…]
 - group: children [objects…] (moves and selects as one; children keep absolute coordinates)
 Every object: name fg bg font attrs{bold,italic,underline,dim,strike} (bold:true etc. also work).
+Color part of a text with spans on a box or text: [{start, end, fg, bg, bold…}], character positions in its text, end not included (e.g. text "CPU 92%" with [{"start":4,"end":7,"fg":"red","bold":true}]).
 border: none single double heavy rounded dashed heavy-dashed ascii block half outer. Line style: single double heavy rounded dashed ascii. Ends: none arrow triangle dot circle diamond square bar.
 Colors: a palette slot (accent, foreground, background, muted, red, green, yellow, blue, magenta, cyan, orange, bright_*, …) that follows the theme, "#rrggbb", or null for the default.`;
 
@@ -601,6 +631,7 @@ const TOOLS = [
           if (hit.layer.locked) throw new ToolError(`${ch.id} is on locked layer "${hit.layer.name}".`);
           const o = hit.obj;
           if ('type' in ch && ch.type !== o.type) notes.push(`Can't turn a ${o.type} into a ${ch.type}; delete it and add a new one.`);
+          const before = { text: o.text, cells: o.cells?.map(r => [...r]) };
           assign(o, ch, p.palette, notes);
           // on TextArt, "text" is the words to draw big
           if (ch.art !== undefined || (o.art && 'text' in ch)) await drawArt(o, { ...ch.art, ...('text' in ch && o.art ? { text: ch.text } : {}) }, notes);
@@ -610,6 +641,14 @@ const TOOLS = [
             const cells = Array.isArray(ch.cells) ? ch.cells : null;
             resizeTable(o, cells ? Math.max(...cells.map(r => r.length)) : ch.cols || o.colWidths.length, cells ? cells.length : ch.rows || o.rowHeights.length);
             if (cells) o.cells = o.cells.map((row, r) => row.map((_, c) => String(cells[r]?.[c] ?? '')));
+          }
+          // colored spans move along when the text changes
+          if ('text' in ch && !('spans' in ch) && o.spans) o.spans = o.art ? [] : retext(before.text, o.text, o.spans);
+          if (o.type === 'table' && ch.cells && !('cellStyles' in ch)) {
+            for (const [k, st] of Object.entries(o.cellStyles || {})) {
+              const [r, c] = k.split(',').map(Number);
+              if (st.spans) st.spans = retext(before.cells[r]?.[c] ?? '', o.cells[r][c], st.spans);
+            }
           }
           if (o.type === 'line' && !validPoints(o.points)) throw new ToolError(`Line ${o.id} needs at least two [x, y] points.`);
           if (ch.move) {

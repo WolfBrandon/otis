@@ -3,12 +3,12 @@
 
 import {
   state, emit, on, find, findDeep, selected, select, setTool, beginGesture, endGesture, changed,
-  startEditing, stopEditing, editTarget, undo, redo, activeTab, activeLayer, switchTab,
+  startEditing, stopEditing, editTarget, setCaret, editRange, undo, redo, activeTab, activeLayer, switchTab,
 } from './state.js';
 import {
   makeBox, makeText, makeLine, makeBlock, makeCursor, makePaint, makeTable,
   tableCellAt, cellFrame, tableEdges, fitTableTo, resizeTable,
-  bounds, unionBounds, scaleObjects, translate, hitTest, rectsIntersect, cloneObject, fitText, indexAtCell, caretCell, chars,
+  bounds, unionBounds, scaleObjects, translate, hitTest, rectsIntersect, cloneObject, fitText, indexAtCell, caretCell, chars, wordAt,
 } from './model.js';
 import * as A from './actions.js';
 import { toast } from './ui.js';
@@ -74,14 +74,25 @@ function layerOver(under) {
   return A.writableLayer();
 }
 
+// A table cell opens with its text highlighted, so typing replaces it.
 function editAt(o, cell) {
   if (o.art) return commands.textArt?.(o);   // TextArt opens its dialog
   setTool('select');
-  if (o.type === 'table') {
-    const rc = tableCellAt(o, cell.x, cell.y);
-    const f = cellFrame(o, ...rc);
-    startEditing(o.id, indexAtCell(f, cell.x - f.x, cell.y - f.y), rc);
-  } else startEditing(o.id, indexAtCell(o, cell.x - o.x, cell.y - o.y));
+  if (o.type === 'table') startEditing(o.id, null, tableCellAt(o, cell.x, cell.y), 0);
+  else startEditing(o.id, indexAtCell(o, cell.x - o.x, cell.y - o.y));
+}
+
+// Click in the text being edited to move the caret, drag to highlight,
+// Shift+click to highlight up to the click.
+function textGesture(t, cell, e) {
+  const ed = state.editing;
+  const rc = t.obj.type === 'table' ? tableCellAt(t.obj, cell.x, cell.y) : null;
+  const same = String(rc) === String(ed.cell);
+  const f = rc && !same ? cellFrame(t.obj, ...rc) : t.frame;
+  const at = c => indexAtCell(f, c.x - f.x, c.y - f.y);
+  const anchor = e.shiftKey && same ? ed.anchor ?? ed.caret : at(cell);
+  setCaret(at(cell), anchor, rc);
+  return { move(c) { setCaret(at(c), anchor); } };
 }
 
 // A table column or row edge under the pointer → { kind: 'col', i } | { kind: 'row', j }.
@@ -290,21 +301,15 @@ const TOOLS = {
   select(cell, e) {
     if (state.editing) {
       const t = editTarget();
-      if (t && hitTest(t.obj, cell.x, cell.y)) {
-        if (t.obj.type === 'table') state.editing.cell = tableCellAt(t.obj, cell.x, cell.y);
-        state.editing.fresh = false;
-        const f = editTarget().frame;
-        state.editing.caret = indexAtCell(f, cell.x - f.x, cell.y - f.y);
-        emit('view');
-        return null;
-      }
+      if (t && hitTest(t.obj, cell.x, cell.y)) return textGesture(t, cell, e);
       stopEditing();
     }
+    // handles first: a table's corner handles sit on its last column and row edges
+    const h = handleAt(e);
+    if (h) return h.kind === 'point' ? pointGesture(h) : h.kind === 'scale' ? scaleGesture(h, cell) : resizeGesture(h, cell);
     const tbl = selectedTable();
     const edge = tbl && tableEdgeAt(tbl, cell);
     if (edge) return tableEdgeGesture(tbl, edge, cell);
-    const h = handleAt(e);
-    if (h) return h.kind === 'point' ? pointGesture(h) : h.kind === 'scale' ? scaleGesture(h, cell) : resizeGesture(h, cell);
     const o = pickObject(cell);
     if (o) {
       if (e.shiftKey) {
@@ -407,8 +412,7 @@ const TOOLS = {
       up() {
         endGesture();
         setTool('select');
-        startEditing(o.id, null, [0, 0]);
-        state.editing.fresh = true;
+        startEditing(o.id, null, [0, 0], 0);
       },
     };
   },
@@ -496,84 +500,79 @@ function editKey(e) {
   const t = editTarget();
   if (!t) { stopEditing(); return true; }
   const f = t.frame;
-  const cs = chars(f.text);
-  let c = Math.min(ed.caret, cs.length);
+  const n = chars(f.text).length;
+  const c = Math.min(ed.caret, n);
+  const range = editRange();
   const mod = e.ctrlKey || e.metaKey;
-  const insert = str => {
-    const add = chars(str);
-    cs.splice(c, 0, ...add);
-    c += add.length;
-  };
 
   if (e.key === 'Escape') { stopEditing(); return true; }
   if (mod) {
     if (e.key.toLowerCase() === 'z') { stopEditing(); e.shiftKey ? redo() : undo(); return true; }
-    if (e.key.toLowerCase() === 'a') { ed.caret = cs.length; emit('view'); return true; }
+    if (e.key.toLowerCase() === 'a') { setCaret(n, 0); return true; }
     return false;   // let copy/paste events through
   }
   if (e.key === 'Tab' && t.obj.type === 'table') { moveCell(t.obj, e.shiftKey ? -1 : 1); return true; }
-  // a cell you Tab into is "fresh": the first thing you type replaces it
-  const fresh = ed.fresh;
-  ed.fresh = false;
-  if (fresh && (chars(e.key).length === 1 || e.key === 'Backspace' || e.key === 'Delete')) {
-    cs.length = 0;
-    c = 0;
-    if (e.key === 'Backspace' || e.key === 'Delete') { t.setText(''); changed(); ed.caret = 0; emit('view'); return true; }
-  }
+
+  // caret keys; with Shift they highlight, without they drop the highlight
+  let to = null;
   switch (e.key) {
-    case 'ArrowLeft': c = Math.max(0, c - 1); break;
-    case 'ArrowRight': c = Math.min(cs.length, c + 1); break;
+    case 'ArrowLeft': to = range && !e.shiftKey ? range[0] : Math.max(0, c - 1); break;
+    case 'ArrowRight': to = range && !e.shiftKey ? range[1] : Math.min(n, c + 1); break;
     case 'ArrowUp':
     case 'ArrowDown': {
       const p = caretCell(f, c);
-      c = indexAtCell(f, p.x, p.y + (e.key === 'ArrowUp' ? -1 : 1));
+      to = indexAtCell(f, p.x, p.y + (e.key === 'ArrowUp' ? -1 : 1));
       break;
     }
-    case 'Home': c = indexAtCell(f, -1e6, caretCell(f, c).y); break;
-    case 'End': c = indexAtCell(f, 1e6, caretCell(f, c).y); break;
-    case 'Backspace': if (c > 0) { cs.splice(c - 1, 1); c--; } break;
-    case 'Delete': if (c < cs.length) cs.splice(c, 1); break;
-    case 'Enter': insert('\n'); break;
-    case 'Tab': insert('    '); break;
+    case 'Home': to = indexAtCell(f, -1e6, caretCell(f, c).y); break;
+    case 'End': to = indexAtCell(f, 1e6, caretCell(f, c).y); break;
+  }
+  if (to !== null) { setCaret(to, e.shiftKey ? ed.anchor ?? c : null); return true; }
+
+  // typing replaces the highlighted text
+  let [a, b] = range || [c, c];
+  let str = '';
+  switch (e.key) {
+    case 'Backspace': if (!range) a = Math.max(0, a - 1); break;
+    case 'Delete': if (!range) b = Math.min(n, b + 1); break;
+    case 'Enter': str = '\n'; break;
+    case 'Tab': str = '    '; break;
     default:
       if (chars(e.key).length !== 1) return false;
-      insert(e.key);
+      str = e.key;
   }
-  const text = cs.join('');
-  if (text !== f.text) {
-    t.setText(text);
-    changed();
-  }
-  ed.caret = c;
-  emit('view');
+  replaceText(t, a, b, str);
   return true;
 }
 
-// Tab / Shift+Tab between table cells; Tab on the last cell adds a row.
-function moveCell(o, step) {
-  const ed = state.editing;
-  const nc = o.colWidths.length;
-  const [r, c] = ed.cell || [0, 0];
-  const i = Math.max(0, r * nc + c + step);
-  if (i >= o.rowHeights.length * nc) { resizeTable(o, nc, o.rowHeights.length + 1); changed(); }
-  ed.cell = [Math.floor(i / nc), i % nc];
-  ed.caret = chars(o.cells[ed.cell[0]][ed.cell[1]]).length;
-  ed.fresh = true;
-  emit('view');
+// Put `str` in place of the characters from a to b, and the caret after it.
+function replaceText(t, a, b, str) {
+  const cs = chars(t.frame.text);
+  const add = chars(str);
+  cs.splice(a, b - a, ...add);
+  const text = cs.join('');
+  if (text !== t.frame.text) { t.setText(text, a + add.length); changed(); }
+  setCaret(a + add.length);
 }
 
+// Tab / Shift+Tab between table cells; Tab on the last cell adds a row. The
+// cell's text is highlighted, so typing replaces it.
+function moveCell(o, step) {
+  const nc = o.colWidths.length;
+  const [r, c] = state.editing.cell || [0, 0];
+  const i = Math.max(0, r * nc + c + step);
+  if (i >= o.rowHeights.length * nc) { resizeTable(o, nc, o.rowHeights.length + 1); changed(); }
+  const to = [Math.floor(i / nc), i % nc];
+  setCaret(chars(o.cells[to[0]][to[1]]).length, 0, to);
+}
+
+// Paste or a glyph: typed in at the caret, over any highlighted text.
 export function insertIntoEditing(str) {
-  const ed = state.editing;
   const t = editTarget();
   if (!t) return;
-  const cs = ed.fresh ? [] : chars(t.frame.text);
-  const at = ed.fresh ? 0 : ed.caret;
-  const add = chars(str.replace(/\r\n?/g, '\n'));
-  cs.splice(at, 0, ...add);
-  t.setText(cs.join(''));
-  ed.caret = at + add.length;
-  ed.fresh = false;
-  changed();
+  const c = Math.min(state.editing.caret, chars(t.frame.text).length);
+  const [a, b] = editRange() || [c, c];
+  replaceText(t, a, b, str.replace(/\r\n?/g, '\n'));
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
@@ -585,11 +584,13 @@ function updateCursor(e) {
   if (gesture) return;
   if (spaceDown || state.tool === 'hand') { c.style.cursor = 'grab'; return; }
   if (state.tool === 'select') {
+    const h = handleAt(e);
+    if (h) { c.style.cursor = h.kind === 'point' ? 'move' : CURSORS[h.dir]; return; }
     const tbl = selectedTable();
     const edge = tbl && tableEdgeAt(tbl, R.clientToCell(e.clientX, e.clientY));
-    if (edge) { c.style.cursor = edge.kind === 'col' ? 'col-resize' : 'row-resize'; return; }
-    const h = handleAt(e);
-    c.style.cursor = h ? (h.kind === 'point' ? 'move' : CURSORS[h.dir]) : 'default';
+    const t = state.editing && editTarget();
+    const cell = R.clientToCell(e.clientX, e.clientY);
+    c.style.cursor = edge ? (edge.kind === 'col' ? 'col-resize' : 'row-resize') : t && hitTest(t.obj, cell.x, cell.y) ? 'text' : 'default';
     return;
   }
   c.style.cursor = state.tool === 'text' ? 'text' : 'crosshair';
@@ -637,8 +638,16 @@ export function initTools(renderer) {
     if (!gesture) { R.overlay.hover = null; pointer.inside = false; R.invalidate(); emit('pointer', pointer); }
   });
 
+  // Double-click: edit text, or in text being edited highlight a word (a
+  // table cell's whole text).
   canvas.addEventListener('dblclick', e => {
     const cell = R.clientToCell(e.clientX, e.clientY);
+    const t = state.editing && editTarget();
+    if (t && hitTest(t.obj, cell.x, cell.y)) {
+      if (t.obj.type === 'table') setCaret(null, 0);
+      else { const [a, b] = wordAt(t.frame.text, state.editing.caret); setCaret(b, a); }
+      return;
+    }
     const o = editableAt(pickObject(cell), cell.x, cell.y);
     if (o) editAt(o, cell);
   });
@@ -681,7 +690,17 @@ function isField(t) {
 }
 
 function onClipboard(e, cut) {
-  if (isField(e.target) || state.editing || !state.selection.length) return;
+  if (isField(e.target)) return;
+  if (state.editing) {
+    // the highlighted text
+    const r = editRange(), t = editTarget();
+    if (!r || !t) return;
+    e.clipboardData.setData('text/plain', chars(t.frame.text).slice(...r).join(''));
+    e.preventDefault();
+    if (cut) replaceText(t, ...r, '');
+    return;
+  }
+  if (!state.selection.length) return;
   const text = A.copySelection(cut);
   if (text == null) return;
   e.clipboardData.setData('text/plain', text);
@@ -729,7 +748,7 @@ function onKeyDown(e) {
         const o = sel?.type === 'group' ? [...sel.children].reverse().find(c => c.type === 'text' || c.type === 'box') : sel;
         if (o?.art) commands.textArt?.(o);
         else if (o && (o.type === 'text' || o.type === 'box')) startEditing(o.id);
-        else if (o?.type === 'table') startEditing(o.id, null, [0, 0]);
+        else if (o?.type === 'table') startEditing(o.id, null, [0, 0], 0);
         else handled = false;
         break;
       }

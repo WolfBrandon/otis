@@ -7,11 +7,12 @@
 //   'selection' selection or active layer changed
 //   'tool'      tool or brush changed
 //   'view'      pan/zoom/grid changed (redraw only)
+//   'editing'   the highlighted text, or the table cell being typed in, changed
 //   'library'   snippets or saved palettes changed
 //   'dirty'     there are unsaved changes
 //   'deleted'   a project was deleted (its id)
 
-import { FORMAT_VERSION, makeProject, makeLayer, walk, fitText, cellFrame } from './model.js';
+import { FORMAT_VERSION, makeProject, makeLayer, walk, fitText, cellFrame, cellKey, retext, setCellStyle } from './model.js';
 import { THEMES } from './themes.js';
 
 const listeners = {};
@@ -34,7 +35,7 @@ export const state = {
     tableCols: 3, tableRows: 4, tableBorder: 'single', tableRowLines: false,
   },
   view: { zoom: 1, x: 40, y: 40, grid: false, blink: true },
-  editing: null,          // { id, caret } while typing into a text object
+  editing: null,          // { id, caret, anchor, cell } while typing; anchor is the other end of highlighted text
   library: { snippets: [], palettes: [] },
   dirty: false,
   rev: 0,                 // goes up with every edit, so a save can tell what it missed
@@ -48,6 +49,7 @@ export function defaultPalette() {
 // Fill in anything an older or hand-written file is missing. Files from
 // before tabs (format 1) had one canvas; it becomes the tab "Main".
 export function normalizeProject(p) {
+  const format = p.otis || 1;
   const { tabs: _, ...d } = makeProject();
   const { cols, rows, layers, ...rest } = p;
   p = { ...d, ...rest, otis: FORMAT_VERSION };
@@ -68,11 +70,24 @@ export function normalizeProject(p) {
       l.locked ??= false;
       for (const o of walk(l.objects)) {
         o.attrs ||= {};
+        if (o.type === 'text' || o.type === 'box') o.spans ||= [];
+        if (o.type === 'table') { o.cellStyles ||= {}; if (format < 3) ownHeader(o); }
         if ((o.type === 'text' || o.type === 'box') && o.autoSize) fitText(o);
       }
     }
   });
   return p;
+}
+
+// Before format 3, a header row without colors of its own took the table's
+// colors and attributes. Now it keeps its own, so they're copied over and the
+// table looks the same.
+function ownHeader(o) {
+  if (!o.header) return;
+  o.headerFg ??= o.fg ?? null;
+  o.headerBg ??= o.bg ?? null;
+  const attrs = Object.fromEntries(Object.entries(o.attrs).filter(([k, v]) => v && k !== 'bold'));
+  if (Object.keys(attrs).length) o.cells[0]?.forEach((_, c) => setCellStyle(o, 0, c, { attrs: { ...attrs, ...o.cellStyles[cellKey(0, c)]?.attrs } }));
 }
 
 // ── Project + history ────────────────────────────────────────────────────────
@@ -288,27 +303,43 @@ export function setBrush(patch) {
 // ── Text editing session ─────────────────────────────────────────────────────
 
 // `id` may be a text object inside a group; the group stays selected.
-// For a table, `cell` is [row, col].
-export function startEditing(id, caret = null, cell = null) {
+// For a table, `cell` is [row, col]. `caret` defaults to the end of the text;
+// an `anchor` highlights the text between it and the caret.
+export function startEditing(id, caret = null, cell = null, anchor = null) {
   const hit = findDeep(id);
   if (!hit || hit.layer.locked) return;
-  if (state.editing?.id === id) {
-    if (cell) state.editing.cell = cell;
-    state.editing.caret = caret ?? Array.from(editTarget().frame.text).length;
-    emit('view');
-    return;
+  if (state.editing?.id !== id) {
+    if (state.editing) stopEditing();
+    beginGesture();
+    state.editing = { id, caret: 0, anchor: null, cell: hit.obj.type === 'table' ? cell || [0, 0] : null };
+    select([hit.top.id]);
   }
-  if (state.editing) stopEditing();
-  beginGesture();
-  if (hit.obj.type === 'table') cell ||= [0, 0];
-  state.editing = { id, caret: 0, cell };
-  state.editing.caret = caret ?? Array.from(editTarget().frame.text).length;
-  select([hit.top.id]);
+  setCaret(caret, anchor, cell);
+}
+
+// Move the caret (null: to the end), highlighting from `anchor` to it.
+// `cell` moves to another table cell.
+export function setCaret(caret, anchor = null, cell = null) {
+  const ed = state.editing;
+  if (!ed) return;
+  const was = ed.cell + '|' + editRange();
+  if (cell) ed.cell = cell;
+  ed.caret = caret ?? Array.from(editTarget().frame.text).length;
+  ed.anchor = anchor === ed.caret ? null : anchor;
+  if (ed.cell + '|' + editRange() !== was) emit('editing');
   emit('view');
 }
 
-// What's being typed into: { obj, frame, setText }. `frame` has the text
-// object fields (x, y, w, h, text, align…); for a table cell it's a stand-in.
+// The highlighted text as [start, end], or null.
+export function editRange() {
+  const ed = state.editing;
+  if (!ed || ed.anchor == null || ed.anchor === ed.caret) return null;
+  return [Math.min(ed.anchor, ed.caret), Math.max(ed.anchor, ed.caret)];
+}
+
+// What's being typed into: { obj, frame, cell, setText(text, caret) }.
+// `frame` has the text object fields (x, y, w, h, text, spans, align…); for
+// a table cell it's a stand-in. setText moves the colored spans along.
 export function editTarget() {
   const ed = state.editing;
   const hit = ed && findDeep(ed.id);
@@ -316,9 +347,16 @@ export function editTarget() {
   const o = hit.obj;
   if (o.type === 'table') {
     const [r, c] = ed.cell || [0, 0];
-    return { obj: o, frame: cellFrame(o, r, c), setText: t => { o.cells[r][c] = t; } };
+    const frame = cellFrame(o, r, c);
+    return {
+      obj: o, frame, cell: [r, c],
+      setText: (t, caret) => { setCellStyle(o, r, c, { spans: retext(frame.text, t, frame.spans, caret) }); o.cells[r][c] = t; },
+    };
   }
-  return { obj: o, frame: o, setText: t => { o.text = t; if (o.autoSize) fitText(o); } };
+  return {
+    obj: o, frame: o, cell: null,
+    setText: (t, caret) => { o.spans = o.art ? [] : retext(o.text, t, o.spans, caret); o.text = t; if (o.autoSize) fitText(o); },
+  };
 }
 
 export function stopEditing() {

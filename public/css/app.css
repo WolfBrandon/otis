@@ -196,6 +196,8 @@ button.glyph { min-width: 28px; height: 26px; padding: 0 4px; font-size: 15px; b
 
 .panel { display: flex; flex-direction: column; flex: 1 1 0; min-height: 64px; border-bottom: 1px solid var(--border); }
 .panel.collapsed { flex: 0 0 auto !important; min-height: 0; }
+.panel.fit { flex: 0 1 auto !important; }
+.panel.fit .panel-body { flex: 0 1 auto; }
 .panel.collapsed .panel-body { display: none; }
 .panel.moving { opacity: 0.4; }
 .panel-head {

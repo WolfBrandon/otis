@@ -128,11 +128,16 @@ before exposing it beyond your LAN.
   Standard, Slant, Shadow, Script and more. Change the text, font or size
   later from the Properties panel. `Shift+T` opens it.
 - **Tables.** Pick the number of columns and rows, then drag out the table.
-  Drag column and row edges with the mouse to resize them. Double-click a
-  cell to type, and Tab moves to the next one (adding a row at the end).
-  There's a header row, optional row lines, per-column alignment, and every
-  line style.
-- **Sidebar panels.** Properties, Layers, Palette, Glyphs and Snippets each
+  Drag a corner handle to resize the whole table, or a column or row edge to
+  resize just that one. Double-click a cell to type, and Tab moves to the
+  next one (adding a row at the end). There's a header row with its own
+  colors, optional row lines, per-column alignment, and every line style.
+  While you're in a cell, the Style panel styles just that cell.
+- **Color part of a text.** While editing text, drag over it (or
+  double-click a word) to highlight it, then pick a color or bold it in the
+  Style panel or the Palette. In a table, a partial highlight colors just
+  those characters.
+- **Sidebar panels.** Properties, Style, Arrange, Layers, Palette, Glyphs and Snippets each
   collapse (arrow on the left), close (× on the right; reopen them from the
   View menu), drag to reorder and drag to resize. Switch between Slim (one
   column) and Wide (two columns, for wide and ultrawide monitors) at the top
@@ -223,7 +228,7 @@ AI's version and your edit is one Ctrl+Z away.
 | `A` | Arrow | `[` `]` `{` `}` | Send backward / bring forward / to back / to front |
 | `#` | Table | `Tab` | Next table cell |
 | `C` | Cursor | Arrows (`Shift`) | Nudge 1 (5) cells |
-| `K` | Block fill | `Enter` or double-click | Edit text |
+| `K` | Block fill | `Enter` or double-click | Edit text (double-click again: highlight a word) |
 | `P` / `E` | Pencil / eraser | `Ctrl+scroll`, `+` `-` `0` | Zoom |
 | `H` or hold `Space` | Pan | `G` | Grid |
 | `Shift+T` | TextArt | `Alt+PageUp` / `Alt+PageDown` | Previous / next tab |

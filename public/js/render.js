@@ -4,8 +4,8 @@
 import { drawGlyph } from './boxchars.js';
 import { resolveColor } from './palette.js';
 import { ATTR, composite } from './composite.js';
-import { state, on, emit, editTarget, selected, activeTab } from './state.js';
-import { bounds, unionBounds, RESIZABLE, caretCell, tableEdges } from './model.js';
+import { state, on, emit, editTarget, editRange, selected, activeTab } from './state.js';
+import { bounds, unionBounds, RESIZABLE, caretCell, rangeCells, tableEdges } from './model.js';
 
 export function fontStack(family) {
   return `"${family}", ui-monospace, "DejaVu Sans Mono", monospace`;
@@ -223,7 +223,7 @@ export class Renderer {
 
   // Handles for the selection, in CSS px: endpoints of a line, resize
   // handles of a box, text or block, and scale handles around several
-  // objects or a group.
+  // objects, a group or a table (its columns and rows keep their proportions).
   handles() {
     const sel = selected();
     if (!sel.length || state.editing) return [];
@@ -232,7 +232,7 @@ export class Renderer {
       const c = this.cellToCss(p[0] + 0.5, p[1] + 0.5);
       return { kind: 'point', index: i, x: c.x, y: c.y };
     });
-    const kind = sel.length > 1 || o.type === 'group' ? 'scale' : RESIZABLE.has(o.type) ? 'resize' : null;
+    const kind = sel.length > 1 || o.type === 'group' || o.type === 'table' ? 'scale' : RESIZABLE.has(o.type) ? 'resize' : null;
     if (!kind) return [];
     const b = unionBounds(sel.map(bounds));
     const a = this.cellToCss(b.x, b.y), z = this.cellToCss(b.x + b.w, b.y + b.h);
@@ -324,7 +324,7 @@ export class Renderer {
       for (const r of E.rows) ctx.fillRect(ox + o.x * cw - s * 3, Math.round(oy + r.y * ch - s / 2), s * 2, s);
     }
 
-    // text caret (in a text object, or a table cell)
+    // text caret (in a text object, or a table cell) and highlighted text
     const t = state.editing && editTarget();
     if (t) {
       const f = t.frame;
@@ -334,7 +334,11 @@ export class Renderer {
       ctx.setLineDash([2 * d, 2 * d]);
       ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
       ctx.setLineDash([]);
-      if (state.editing.fresh) { ctx.fillStyle = accent + '33'; ctx.fillRect(x, y, w, h); }
+      const range = editRange();
+      if (range) {
+        ctx.fillStyle = accent + '55';
+        for (const p of rangeCells(f, ...range)) ctx.fillRect(ox + (f.x + p.x) * cw, oy + (f.y + p.y) * ch, cw, ch);
+      }
       ctx.fillStyle = accent;
       ctx.fillRect(ox + (f.x + c.x) * cw, oy + (f.y + c.y) * ch, Math.max(2, Math.round(2 * d)), ch);
     }

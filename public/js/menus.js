@@ -252,6 +252,7 @@ export async function exportDialog() {
 const SHORTCUTS = [
   ['Tools', [['V', 'Select & move'], ['B', 'Box'], ['T', 'Text'], ['Shift+T', 'TextArt (big letters)'], ['A / L', 'Arrow / line'], ['#', 'Table'], ['C', 'Cursor'], ['K', 'Block fill'], ['P', 'Pencil'], ['E', 'Eraser'], ['H / Space', 'Pan']]],
   ['Edit', [['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['Ctrl+C / X / V', 'Copy / cut / paste (pastes text as a text object)'], ['Ctrl+D', 'Duplicate'], ['Alt+drag', 'Duplicate while moving'], ['Delete', 'Delete'], ['Arrows (Shift)', 'Nudge 1 (5) cells'], ['Ctrl+G / Ctrl+Shift+G', 'Group / ungroup'], ['[ ] / { }', 'Backward, forward / to back, to front'], ['Ctrl+A', 'Select all'], ['Enter / double-click', 'Edit text or a table cell'], ['Tab / Shift+Tab', 'Next / previous table cell'], ['Esc', 'Stop editing / deselect']]],
+  ['Typing', [['Drag / Shift+arrows', 'Highlight text'], ['Double-click', 'Highlight a word (a table cell\'s text)'], ['Ctrl+A', 'Highlight all the text'], ['Ctrl+C / X', 'Copy / cut the highlighted text'], ['Style panel', 'Color or bold the highlighted text, or the cell you\'re in']]],
   ['View', [['Alt+PageUp / PageDown', 'Previous / next tab'], ['Scroll', 'Pan'], ['Ctrl+scroll', 'Zoom'], ['+ / −', 'Zoom in / out'], ['0', 'Zoom to fit'], ['1', 'Actual size'], ['G', 'Toggle grid']]],
   ['File', [['Ctrl+S', 'Save now (saves automatically too)'], ['Ctrl+O', 'Open'], ['Ctrl+E', 'Export']]],
 ];

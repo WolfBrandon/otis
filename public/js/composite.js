@@ -3,7 +3,7 @@
 // decide how to resolve them. Pure, no DOM.
 
 import { ARMS, isBoxChar, charForArms, mergeBox } from './boxchars.js';
-import { borderChars, layoutText, frameInset, lineCells, chars, tableLayout, cellFrame } from './model.js';
+import { borderChars, layoutText, frameInset, lineCells, chars, tableLayout, cellFrame, cellKey, cellStyle, laidStyles } from './model.js';
 
 export const ATTR = { bold: 1, italic: 2, underline: 4, dim: 8, strike: 16, blink: 32 };
 
@@ -136,12 +136,15 @@ function drawFrame(buf, o, owner) {
     const iw = w - ins.x * 2, ih = h - ins.y * 2;
     if (iw <= 0 || ih <= 0) return;
     const { chars: cs, rows } = layoutText(o.text, iw, ih, { wrap: !o.autoSize, align: o.align, valign: o.valign });
+    const st = o.spans?.length ? laidStyles(o.text, o.spans) : null;
     for (const row of rows) {
       if (row.y >= ih) break;
       for (let k = row.start; k < row.end; k++) {
         const col = row.x + (k - row.start);
         if (col < 0 || col >= iw) continue;
-        put(buf, x + ins.x + col, y + ins.y + row.y, cs[k], o.fg, o.bg, attr, font, owner, false, null, !o.transparent);
+        const s = st?.[k];
+        put(buf, x + ins.x + col, y + ins.y + row.y, cs[k], s?.fg ?? o.fg, s?.bg ?? o.bg,
+          s?.attrs ? attrBits({ ...o.attrs, ...s.attrs }) : attr, font, owner, false, null, !o.transparent);
       }
     }
   }
@@ -154,14 +157,20 @@ function drawTable(buf, o, owner) {
   const hc = bc ? bc[1] : '─', vc = bc ? bc[7] : '│';
   const wt = WEIGHT[o.border] ?? (bc ? undefined : 1);
   const lfg = o.borderFg ?? o.fg;
-  const attr = attrBits(o.attrs);
   const font = o.font || null;
+  // the header row, inside the border, has its own background
+  const hy = o.header && t.ys.length ? [t.ys[0], t.ys[0] + o.rowHeights[0]] : [0, 0];
+  const inHead = (c, r) => r >= hy[0] && r < hy[1] && c >= x + t.b && c < x + w - t.b;
+  const fill = (x1, y1, x2, y2, bg, skip = () => false) => {
+    for (let r = y1; r < y2; r++) for (let c = x1; c < x2; c++) if (!skip(c, r)) put(buf, c, r, ' ', null, bg, 0, font, owner, false);
+  };
 
-  if (o.bg != null) for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) put(buf, c, r, ' ', o.fg, o.bg, 0, font, owner, false);
-  if (o.headerBg != null && t.ys.length) {
-    for (let r = t.ys[0]; r < t.ys[0] + o.rowHeights[0]; r++)
-      for (let c = x + t.b; c < x + w - t.b; c++) put(buf, c, r, ' ', o.fg, o.headerBg, 0, font, owner, false);
-  }
+  if (o.bg != null) fill(x, y, x + w, y + h, o.bg, inHead);
+  if (o.headerBg != null) fill(x + t.b, hy[0], x + w - t.b, hy[1], o.headerBg);
+  o.rowHeights.forEach((rh, r) => o.colWidths.forEach((cw, c) => {
+    const bg = o.cellStyles?.[cellKey(r, c)]?.bg;
+    if (bg != null) fill(t.xs[c], t.ys[r], t.xs[c] + cw, t.ys[r] + rh, bg);
+  }));
 
   // A table's own lines always join, even with junction merging switched off.
   const merge = buf.merge;
@@ -180,7 +189,7 @@ function drawTable(buf, o, owner) {
       put(buf, c, ly, hc, lfg, o.bg, 0, null, owner, true, c === x ? { dir: 'e', weight: wt } : c === x + w - 1 ? { dir: 'w', weight: wt } : null);
   for (const lx of t.vlines)
     for (let r = y; r < y + h; r++)
-      put(buf, lx, r, vc, lfg, o.bg, 0, null, owner, true, r === y ? { dir: 's', weight: wt } : r === y + h - 1 ? { dir: 'n', weight: wt } : null);
+      put(buf, lx, r, vc, lfg, inHead(lx, r) ? null : o.bg, 0, null, owner, true, r === y ? { dir: 's', weight: wt } : r === y + h - 1 ? { dir: 'n', weight: wt } : null);
   buf.merge = merge;
 
   // cell text
@@ -189,16 +198,18 @@ function drawTable(buf, o, owner) {
     if (!f.text) return;
     const iw = f.w - f.padding * 2;
     if (iw <= 0 || f.h <= 0) return;
-    const head = o.header && r === 0;
-    const fg = head && o.headerFg != null ? o.headerFg : o.fg;
-    const bg = head && o.headerBg != null ? o.headerBg : o.bg;
+    // the cell's style, then each character's
+    const cs0 = cellStyle(o, r, c), attr = attrBits(cs0.attrs);
+    const st = f.spans.length ? laidStyles(f.text, f.spans) : null;
     const { chars: cs, rows } = layoutText(f.text, iw, f.h, { wrap: true, align: f.align });
     for (const row of rows) {
       if (row.y >= f.h) break;
       for (let k = row.start; k < row.end; k++) {
         const col = row.x + (k - row.start);
         if (col < 0 || col >= iw) continue;
-        put(buf, f.x + f.padding + col, f.y + row.y, cs[k], fg, bg, attr | (head ? ATTR.bold : 0), font, owner, false, null, true);
+        const s = st?.[k];
+        put(buf, f.x + f.padding + col, f.y + row.y, cs[k], s?.fg ?? cs0.fg, s?.bg ?? cs0.bg,
+          s?.attrs ? attrBits({ ...cs0.attrs, ...s.attrs }) : attr, font, owner, false, null, true);
       }
     }
   }));

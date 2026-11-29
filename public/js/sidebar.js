@@ -1,4 +1,5 @@
 // Sidebar panels: collapsible, closable, drag to reorder, drag to resize.
+// A `fit` panel is as tall as its content, and the others share the rest.
 // Slim mode has one column, Wide mode two. The layout is a per-browser
 // preference kept in localStorage.
 
@@ -7,6 +8,8 @@ import { icon } from './icons.js';
 
 export const PANELS = [
   { id: 'props', title: 'Properties' },
+  { id: 'style', title: 'Style', fit: true },
+  { id: 'arrange', title: 'Arrange', fit: true },
   { id: 'layers', title: 'Layers' },
   { id: 'palette', title: 'Palette' },
   { id: 'glyphs', title: 'Glyphs' },
@@ -19,8 +22,8 @@ const DEFAULT = {
   mode: 'slim',
   width: { slim: 300, wide: 600 },
   cols: {
-    slim: [['props', 'layers', 'palette', 'glyphs', 'snippets']],
-    wide: [['props', 'layers'], ['palette', 'snippets', 'glyphs']],
+    slim: [['props', 'style', 'arrange', 'layers', 'palette', 'glyphs', 'snippets']],
+    wide: [['props', 'style', 'arrange'], ['layers', 'palette', 'snippets', 'glyphs']],
   },
   collapsed: ['glyphs', 'snippets'],
   closed: [],
@@ -37,10 +40,17 @@ function load() {
     const saved = JSON.parse(localStorage.getItem('otis:layout') || 'null');
     if (saved?.v === 1) {
       const l = { ...structuredClone(DEFAULT), ...saved };
-      // make sure every panel appears exactly once in each mode
+      l.size = { ...DEFAULT.size, ...saved.size };
+      // make sure every panel appears exactly once in each mode; a new one
+      // goes after the panel it follows by default (Style after Properties)
       for (const mode of ['slim', 'wide']) {
-        const seen = new Set(l.cols[mode].flat());
-        for (const id of IDS) if (!seen.has(id)) l.cols[mode][l.cols[mode].length - 1].push(id);
+        const order = DEFAULT.cols[mode].flat();
+        for (const id of IDS) {
+          if (l.cols[mode].flat().includes(id)) continue;
+          const after = order[order.indexOf(id) - 1];
+          const col = l.cols[mode].find(c => c.includes(after)) || l.cols[mode][l.cols[mode].length - 1];
+          col.splice(col.includes(after) ? col.indexOf(after) + 1 : col.length, 0, id);
+        }
         l.cols[mode] = l.cols[mode].map(c => c.filter(id => IDS.includes(id)));
       }
       return l;
@@ -109,7 +119,7 @@ function build(p) {
   );
   head.addEventListener('dblclick', e => { if (!e.target.closest('button')) toggleCollapsed(p.id); });
   head.addEventListener('pointerdown', e => startMove(e, p.id));
-  const s = el('section.panel', { id: 'panel-' + p.id }, head, el('div.panel-body', { id: p.id }));
+  const s = el('section.panel' + (p.fit ? '.fit' : ''), { id: 'panel-' + p.id }, head, el('div.panel-body', { id: p.id }));
   sections[p.id] = s;
 }
 
@@ -148,18 +158,18 @@ function splitter() {
   const sp = el('div.splitter', { title: 'Drag to resize' });
   sp.addEventListener('pointerdown', e => {
     e.preventDefault();
-    // the nearest expanded panels above and below
+    // the nearest expanded panels above and below that aren't fit to their content
     const find = dir => {
       let n = sp;
       while ((n = dir < 0 ? n.previousElementSibling : n.nextElementSibling))
-        if (n.classList.contains('panel') && !n.classList.contains('collapsed')) return n;
+        if (n.classList.contains('panel') && !n.classList.contains('collapsed') && !n.classList.contains('fit')) return n;
       return null;
     };
     const a = find(-1), b = find(1);
     if (!a || !b) return;
     // weights become pixel heights so the drag maps 1:1 to the mouse
     // (measure every panel first, then set — setting one changes the others)
-    const open = [...sp.parentElement.querySelectorAll('.panel:not(.collapsed)')];
+    const open = [...sp.parentElement.querySelectorAll('.panel:not(.collapsed):not(.fit)')];
     const heights = open.map(s => s.getBoundingClientRect().height);
     open.forEach((s, i) => { s.style.flexGrow = String(heights[i]); L.size[s.id.slice(6)] = heights[i]; });
     const ha = a.getBoundingClientRect().height, hb = b.getBoundingClientRect().height, y0 = e.clientY;

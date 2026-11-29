@@ -227,3 +227,23 @@ test('TextArt: add big letters, change the words, bad fonts are noted', async ()
   assert.deepEqual(o.art, { text: 'Yo', font: 'blocks-3d', size: 'l' });
   assert.equal(o.transparent, true);
 });
+
+test('colored spans and cell styles, kept in line when the text changes', async () => {
+  let r = await tool('create_project', {
+    name: 'Spans', cols: 30, rows: 8, show: false,
+    objects: [
+      { type: 'text', x: 0, y: 0, text: 'CPU 92%', spans: [{ start: 4, end: 7, fg: 'red', bold: true }] },
+      { type: 'table', x: 0, y: 2, cells: [['A', 'B'], ['1', '2']], cellStyles: { '1,1': { fg: 'green' }, x: {} } },
+    ],
+  });
+  assert.equal(r.isError, false);
+  assert.match(r.text, /Ignored cellStyles key "x"/);
+  const id = r.text.match(/\(id (\w+)\)/)[1];
+  const objects = async () => (await (await fetch(`${base}/api/projects/${id}`)).json()).tabs[0].layers[0].objects;
+  const [t, tb] = await objects();
+  assert.deepEqual(t.spans, [{ start: 4, end: 7, fg: 'red', attrs: { bold: true } }]);
+  assert.deepEqual(tb.cellStyles, { '1,1': { fg: 'green' } });
+  r = await tool('update_objects', { project: id, changes: [{ id: t.id, text: 'CPU: 92%' }] });
+  assert.equal(r.isError, false);
+  assert.deepEqual((await objects())[0].spans, [{ start: 5, end: 8, fg: 'red', attrs: { bold: true } }]);
+});

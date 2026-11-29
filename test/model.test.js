@@ -230,9 +230,88 @@ test('table cell text wraps, aligns and clips', () => {
   assert.deepEqual(lines(t).slice(3, 5), ['│ hell │  b1 │', '│ o    │     │']);
 });
 
+test('a table resized from a handle keeps its column proportions', () => {
+  const t = makeTable(0, 0, 2, 2, { colWidths: [10, 5] });
+  const [big] = scaleObjects([t], bounds(t), { x: 0, y: 0, w: 33, h: 4 });
+  assert.deepEqual([bounds(big).w, big.colWidths], [33, [20, 10]]);
+});
+
+// ── Text styles ──────────────────────────────────────────────────────────────
+
+import { charStyles, styleRange, retext, packSpans, wordAt, rangeCells, setCellStyle, cellStyle } from '../public/js/model.js';
+import { ATTR } from '../public/js/composite.js';
+
+const at = (objects, x, y, opts) => { const g = composite(project(objects, opts)); const i = y * g.cols + x; return { ch: g.ch[i], fg: g.fg[i], bg: g.bg[i], attr: g.attr[i] }; };
+
+test('spans color part of a text, and a null takes the color off', () => {
+  let spans = styleRange([], 7, 4, 7, { fg: 'red' });
+  assert.deepEqual(spans, [{ start: 4, end: 7, fg: 'red' }]);
+  spans = styleRange(spans, 7, 5, 6, { attrs: { bold: true } });
+  assert.deepEqual(spans, [{ start: 4, end: 5, fg: 'red' }, { start: 5, end: 6, fg: 'red', attrs: { bold: true } }, { start: 6, end: 7, fg: 'red' }]);
+  assert.deepEqual(styleRange(spans, 7, 0, 7, { fg: null, attrs: { bold: null } }), []);
+  assert.deepEqual(packSpans(charStyles([{ start: 0, end: 2, fg: 'a' }, { start: 2, end: 4, fg: 'a' }], 4)), [{ start: 0, end: 4, fg: 'a' }]);
+});
+
+test('spans move with edits; new text takes the style it replaces or follows', () => {
+  const red = [{ start: 4, end: 7, fg: 'red' }];
+  assert.deepEqual(retext('CPU 92%', 'CPU: 92%', red, 4), [{ start: 5, end: 8, fg: 'red' }], 'typing before');
+  assert.deepEqual(retext('CPU 92%', 'CPU 92%!', red, 8), [{ start: 4, end: 8, fg: 'red' }], 'typing after continues it');
+  assert.deepEqual(retext('CPU 92%', 'CPU 7%', red, 5), [{ start: 4, end: 6, fg: 'red' }], 'replacing keeps it');
+  assert.deepEqual(retext('CPU 92%', 'CPU', red, 3), [], 'deleting it');
+  // "hel" red, "lo" blue: typing an l after "hel" goes in red, at the caret
+  const two = [{ start: 0, end: 3, fg: 'red' }, { start: 3, end: 5, fg: 'blue' }];
+  assert.deepEqual(retext('hello', 'helllo', two, 4), [{ start: 0, end: 4, fg: 'red' }, { start: 4, end: 6, fg: 'blue' }]);
+});
+
+test('spans draw in boxes, over the object style', () => {
+  const b = makeBox(0, 0, 12, 3, { text: 'CPU 92%', fg: 'green', spans: [{ start: 4, end: 7, fg: 'red', bg: 'blue', attrs: { bold: true } }] });
+  assert.deepEqual(at([b], 2, 1), { ch: 'C', fg: 'green', bg: null, attr: 0 });
+  assert.deepEqual(at([b], 6, 1), { ch: '9', fg: 'red', bg: 'blue', attr: ATTR.bold });
+  // a tab is four spaces wide; spans after it still line up
+  const t = makeText(0, 0, '\tab', { spans: [{ start: 1, end: 2, fg: 'red' }] });
+  assert.deepEqual([at([t], 4, 0).ch, at([t], 4, 0).fg, at([t], 5, 0).fg], ['a', 'red', null]);
+});
+
+test('words and highlighted cells', () => {
+  assert.deepEqual(wordAt('nginx: running', 2), [0, 5]);
+  assert.deepEqual(wordAt('nginx: running', 14), [7, 14], 'at the end, the word before');
+  assert.deepEqual(wordAt('a\n\nb', 2), [2, 2], 'an empty line');
+  const t = makeText(0, 0, 'ab\ncd', { autoSize: true });
+  assert.deepEqual(rangeCells(t, 1, 4), [{ x: 1, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 1 }], 'the line break shows as a cell');
+});
+
+test('table header keeps its own style; cells and their text have their own', () => {
+  const t = tbl({ fg: 'green', bg: 'blue', attrs: { italic: true } });
+  assert.deepEqual(at([t], 2, 1, { cols: 30, rows: 10 }), { ch: 'A', fg: null, bg: null, attr: ATTR.bold }, 'header ignores the table style');
+  assert.deepEqual(at([t], 2, 3, { cols: 30, rows: 10 }), { ch: 'a', fg: 'green', bg: 'blue', attr: ATTR.italic });
+  setCellStyle(t, 1, 0, { fg: 'red', bg: 'yellow', attrs: { italic: false }, spans: [{ start: 1, end: 2, fg: 'cyan' }] });
+  assert.deepEqual(at([t], 2, 3, { cols: 30, rows: 10 }), { ch: 'a', fg: 'red', bg: 'yellow', attr: 0 });
+  assert.deepEqual(at([t], 3, 3, { cols: 30, rows: 10 }).fg, 'cyan');
+  assert.equal(at([t], 5, 3, { cols: 30, rows: 10 }).bg, 'yellow', 'a cell background fills the cell');
+  assert.equal(at([t], 2, 4, { cols: 30, rows: 10 }).fg, 'green', 'other cells keep the table style');
+  assert.deepEqual(cellStyle(t, 0, 0), { fg: null, bg: null, attrs: { bold: true } });
+  setCellStyle(t, 1, 0, { fg: null, bg: null, attrs: {}, spans: [] });
+  assert.deepEqual(t.cellStyles, {}, 'an empty cell style is removed');
+  setCellStyle(t, 2, 1, { fg: 'red' });
+  resizeTable(t, 1, 3);
+  assert.deepEqual(t.cellStyles, {}, 'cells cut off lose their style');
+});
+
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
 import { normalizeProject } from '../public/js/state.js';
+
+test('a format 2 table looks the same: the header gets the colors it used to take', () => {
+  const t = tbl({ fg: 'green', bg: 'blue', attrs: { italic: true, bold: true } });
+  delete t.cellStyles;
+  const v2 = { otis: 2, id: 'v2', name: 'Old', palette: THEMES[0], tabs: [{ id: 'main', name: 'Main', cols: 30, rows: 10, layers: [{ id: 'l', name: 'L', objects: [t] }] }] };
+  const p = normalizeProject(structuredClone(v2));
+  const o = p.tabs[0].layers[0].objects[0];
+  assert.deepEqual([o.headerFg, o.headerBg, o.cellStyles], ['green', 'blue', { '0,0': { attrs: { italic: true } }, '0,1': { attrs: { italic: true } } }]);
+  const g = composite(p), i = 1 * 30 + 2;
+  assert.deepEqual([g.ch[i], g.fg[i], g.bg[i], g.attr[i]], ['A', 'green', 'blue', ATTR.bold | ATTR.italic]);
+  assert.deepEqual(normalizeProject(structuredClone(p)), p, 'normalizing again changes nothing');
+});
 
 test('a file from before tabs opens as one tab, "Main", that looks the same', () => {
   const box = makeBox(0, 0, 8, 3, { title: 'Old' });
@@ -242,7 +321,7 @@ test('a file from before tabs opens as one tab, "Main", that looks the same', ()
   };
   const before = toText(composite({ ...v1, tabs: [{ cols: 20, rows: 6, layers: v1.layers }] }));
   const p = normalizeProject(structuredClone(v1));
-  assert.equal(p.otis, 2);
+  assert.equal(p.otis, 3);
   assert.deepEqual(p.tabs.map(t => [t.id, t.name, t.cols, t.rows]), [['main', 'Main', 20, 6]]);
   assert.ok(!('layers' in p) && !('cols' in p) && !('rows' in p));
   assert.equal(toText(composite(p)), before);

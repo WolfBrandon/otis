@@ -11,6 +11,42 @@ All notable changes to OTIS are listed here. The format follows
 While OTIS is below 1.0, a minor version may still change the file format,
 and this file will say so when it does.
 
+## [0.6.0] - 2026-11-29
+
+### Added
+
+- Color part of a text. While editing a box or text, drag over it (or
+  double-click a word) to highlight it, then pick a text color, background
+  or bold, italic and the rest in the Style panel, or click a Palette swatch.
+  Shift with the arrow keys highlights too, Ctrl+A highlights all of it, and
+  Ctrl+C / Ctrl+X copy and cut the highlighted text.
+- Style a single table cell. While you're typing in a cell, the Style panel
+  changes just that cell (its background fills the cell); a partial
+  highlight changes just those characters. Press Esc to style the whole
+  table again.
+- Resize a whole table from its corner and side handles. Columns and rows
+  keep their proportions; dragging a column or row edge still resizes just
+  that one.
+- Style and Arrange are their own sidebar panels, below Properties. They
+  collapse, close, move and reopen from the View menu like the others, and
+  Style is as tall as its controls.
+- More arrowheads in the Glyphs panel's Arrows, in left and right pairs:
+  ◀ ▶, ◄ ► and ❮ ❯ (also under Geometric and Symbols; Nerd Fonts have them,
+  so they show in a terminal), and ⮜ ⮞ and ⮘ ⮚ to go with ➤.
+- MCP: `spans` on boxes and text and `cellStyles` on tables, so AI agents
+  can color part of a text or single cells.
+
+### Changed
+
+- A table's header row keeps its own colors: the table's text color,
+  background and attributes now style the other rows only. Properties →
+  Header labels its colors "Text color" and "Background".
+- Double-clicking a table cell highlights its text, so typing replaces it.
+- The project file format is now version 3. Version 2 files open looking the
+  same: a header that took the table's colors gets them as its own. OTIS 0.5
+  and earlier open version 3 files without the new colors on parts of text
+  and cells.
+
 ## [0.5.2] - 2026-10-14
 
 ### Fixed

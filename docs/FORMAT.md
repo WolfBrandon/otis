@@ -8,7 +8,7 @@ zero-based from the top-left of the canvas.
 
 ```json
 {
-  "otis": 2,
+  "otis": 3,
   "id": "k3j9x2",
   "name": "GenX dashboard",
   "font": { "family": "GeistMono Nerd Font", "size": 16, "lineHeight": 1.2 },
@@ -36,12 +36,18 @@ zero-based from the top-left of the canvas.
 - `palette`, `font`, `background` and `foreground` apply to every tab.
   `palette` is a full copy of the palette, so a project file is self-contained.
 
-### Version 1
+### Older versions
+
+Version 2 (OTIS 0.4 and 0.5): a table's header row took the table's `fg`,
+`bg` and attributes when it had no `headerFg` or `headerBg`. OTIS 0.6 opens
+these files with those colors copied into `headerFg` and `headerBg` (and the
+attributes into the header cells' `cellStyles`), so they look the same, and
+saves them as version 3.
 
 Files from OTIS 0.3 and earlier have `"otis": 1` and one canvas: `cols`,
 `rows` and `layers` sit at the top level instead of in `tabs`. OTIS opens
 them as a single tab with the id `main` and the name "Main", and saves them
-as version 2.
+in the current version.
 
 ## Colors
 
@@ -94,7 +100,7 @@ Both are rectangular frames with an optional border and optional text. The
   "border": "single", "borderChars": null, "borderFg": null,
   "fill": null,
   "title": "BOARDS", "titleAlign": "left",
-  "text": "", "align": "left", "valign": "top", "padding": 1,
+  "text": "", "spans": [], "align": "left", "valign": "top", "padding": 1,
   "autoSize": false, "transparent": false }
 ```
 
@@ -108,6 +114,11 @@ Both are rectangular frames with an optional border and optional text. The
   background.
 - `padding`: blank columns between the border and the text, left and right.
 - `autoSize` (text objects): `w`/`h` follow the text instead of wrapping.
+- `spans`: styles for parts of the text, over the object's own. Each is
+  `{ "start": 4, "end": 7, "fg": "red", "bg": null, "attrs": { "bold": true } }`:
+  `start` and `end` count characters (code points) in `text`, and `end` isn't
+  included. A span sets only what it overrides: a missing or `null` color, or
+  an attribute it doesn't list, comes from the object.
 - `transparent`: spaces in the text let what's underneath show through
   (for ASCII art). Otherwise typed spaces cover what's below.
 - A space with no background never paints, so text and ASCII art are
@@ -151,11 +162,18 @@ the lines; each border or divider line takes one more cell.
   "cells": [["NAME", "STATUS", "CPU"], ["nginx", "running", "12%"], ["redis", "stopped", "0%"]],
   "aligns": ["left", "left", "right"],
   "border": "single", "borderFg": null, "header": true, "headerFg": "accent", "headerBg": null,
-  "colLines": true, "rowLines": false, "padding": 1 }
+  "colLines": true, "rowLines": false, "padding": 1,
+  "cellStyles": { "1,1": { "fg": "green" }, "2,1": { "fg": "red", "attrs": { "bold": true } } } }
 ```
 
 - `border`: `single double heavy rounded dashed ascii none`
-- `header`: the first row is bold and has a line under it.
+- `header`: the first row is bold and has a line under it. It has its own
+  colors, `headerFg` and `headerBg`; the table's `fg`, `bg` and `attrs` style
+  the other rows.
+- `cellStyles`: styles for single cells, keyed `"row,col"` (0-based; row 0
+  is the header). Each has any of `fg`, `bg` (fills the whole cell), `attrs`
+  (just the attributes it changes) and `spans` (as on a box, for parts of the
+  cell's text).
 - `colLines` / `rowLines`: divider lines between columns / between every row.
 - `padding`: blank columns inside each cell, left and right.
 

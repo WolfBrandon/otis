@@ -1,11 +1,15 @@
-// Sidebar panels (properties, layers), the tool bar, tool options and status bar.
+// Sidebar panels (properties, style, arrange, layers), the tool bar, tool
+// options and status bar.
 
 import { el, $, prompt, confirmDialog } from './ui.js';
 import { icon } from './icons.js';
-import { state, on, emit, mutate, find, selected, select, setTool, setBrush, activeLayer, activeTab } from './state.js';
+import {
+  state, on, emit, mutate, find, selected, select, setTool, setBrush, activeLayer, activeTab, editTarget, editRange,
+} from './state.js';
 import {
   BORDERS, BORDER_NAMES, LINE_NAMES, LINES, CAP_NAMES, TYPE_NAMES, BLOCK_GLYPHS, CURSOR_GLYPHS,
   displayName, fitText, bounds, walk, chars, TABLE_BORDERS, resizeTable,
+  charStyles, styleRange, retext, cellKey, rowStyle, cellStyle, setCellStyle,
 } from './model.js';
 import { openColorPicker } from './colorpicker.js';
 import { resolveColor } from './palette.js';
@@ -119,23 +123,30 @@ function typingInProps() {
   return panelBody('props').contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !['checkbox', 'radio'].includes(a.type)));
 }
 
-let propsShowing = null;
+// Properties, Style and Arrange all show the selection.
 function renderProps() {
-  const root = panelBody('props');
   const sel = selected();
-  let body;
-  if (!sel.length) body = canvasProps();
-  else if (sel.length === 1) body = objectProps(sel[0]);
-  else body = multiProps(sel);
-  const [h, ...rest] = body;
-  setHeader('props', h.title, h.actions);
-  // keep the focus on the same control when the panel shows the same objects
+  if (!typingInProps()) {
+    const [h, ...rest] = !sel.length ? canvasProps() : sel.length === 1 ? objectProps(sel[0]) : multiProps(sel);
+    fill('props', h.title, h.actions, rest);
+  }
+  const [title, rows] = stylePanel(sel);
+  fill('style', title, [], rows);
+  fill('arrange', 'Arrange', [], arrangePanel(sel));
+}
+
+// Put new content in a panel, keeping the focus on the same control when it
+// shows the same objects.
+const showing = {};
+function fill(id, title, actions, rows) {
+  const root = panelBody(id);
+  setHeader(id, title, actions);
   const controls = () => [...root.querySelectorAll('input, select, textarea, button')];
-  const showing = sel.map(o => o.id).join(',');
+  const now = state.selection.join(',');
   const focused = document.activeElement;
-  const at = showing === propsShowing && root.contains(focused) ? controls().indexOf(focused) : -1;
-  propsShowing = showing;
-  root.replaceChildren(...rest);
+  const at = now === showing[id] && root.contains(focused) ? controls().indexOf(focused) : -1;
+  showing[id] = now;
+  root.replaceChildren(...rows.filter(Boolean));
   const again = at >= 0 && controls()[at];
   if (again && again.tagName === focused.tagName && again.type === focused.type) again.focus();
 }
@@ -194,7 +205,6 @@ async function findFonts() {
 }
 
 function objectProps(o) {
-  const hit = find(o.id);
   const key = f => o.id + ':' + f;
   const set = (patch, f) => setOn([o], patch, key(f));
   const p = state.project;
@@ -247,12 +257,10 @@ function objectProps(o) {
     }, 'Use object colors for all cells')),
   ));
   if (o.type === 'group') rows.push(group('Group',
-    el('p.hint', {}, `${o.children.length} objects. Colors below apply to all of them.`),
+    el('p.hint', {}, `${o.children.length} objects. Style changes the colors of all of them.`),
     field('', el('button', { type: 'button', onclick: A.ungroup }, 'Ungroup'), el('button', { type: 'button', onclick: () => hooks.saveSnippet?.() }, 'Save as snippet')),
   ));
 
-  rows.push(styleGroup([o], o));
-  rows.push(arrangeGroup(hit));
   return rows;
 }
 
@@ -290,9 +298,12 @@ function tableProps(o, set) {
       check('Lines between rows', o.rowLines, v => set({ rowLines: v }, 'rowLines')),
       check('Lines between columns', o.colLines, v => set({ colLines: v }, 'colLines')),
       field('Padding', num(o.padding ?? 1, v => set({ padding: v }, 'pad'), { min: 0, max: 10, width: '.w4' }), el('span.unit', {}, 'columns')),
-      o.header ? field('Header', colorChip(o.headerFg ?? null, v => set({ headerFg: v }, 'hfg'), { title: 'Header text color' }),
-        colorChip(o.headerBg ?? null, v => set({ headerBg: v }, 'hbg'), { title: 'Header background' })) : null,
     ),
+    o.header ? group('Header',
+      field('Text color', colorChip(o.headerFg ?? null, v => set({ headerFg: v }, 'hfg'), { title: 'Header text color' })),
+      field('Background', colorChip(o.headerBg ?? null, v => set({ headerBg: v }, 'hbg'), { title: 'Header background' })),
+      el('p.hint', {}, 'The header row is bold and keeps these colors when you style the rest of the table.'),
+    ) : null,
     group('Columns',
       ...o.colWidths.map((w, i) => field(`Column ${i + 1}`,
         num(w, v => set({ colWidths: replace('colWidths', i, v) }, 'cw' + i), { min: 1, max: 500, width: '.w4' }),
@@ -304,7 +315,7 @@ function tableProps(o, set) {
           set({ colWidths: o.colWidths.map(() => even) }, 'even');
         },
       }, 'Even out widths')),
-      el('p.hint', {}, 'Drag column and row edges on the canvas to resize. Double-click a cell to type; Tab moves to the next cell (and adds a row at the end).'),
+      el('p.hint', {}, 'Drag the corner handles to resize the table, or a column or row edge to resize just that one. Double-click a cell to type; Tab moves to the next cell (and adds a row at the end).'),
     ),
   ];
 }
@@ -321,7 +332,7 @@ function frameProps(o, set) {
   ));
   // TextArt draws its own characters, so it has no text box here
   const ta = o.art ? null : el('textarea', { rows: Math.min(10, Math.max(3, (o.text || '').split('\n').length + 1)), spellcheck: false, placeholder: 'Type text… (or double-click the object on the canvas)' }, o.text || '');
-  ta?.addEventListener('input', () => set({ text: ta.value }, 'text'));
+  ta?.addEventListener('input', () => set({ text: ta.value, spans: retext(o.text, ta.value, o.spans, ta.selectionEnd) }, 'text'));
   out.push(group('Text',
     ta,
     field('Align', seg([['left', '⇤'], ['center', '↔'], ['right', '⇥']], o.align, v => set({ align: v }, 'align')),
@@ -348,7 +359,7 @@ function styleGroup(objs, single = null) {
     type: 'button', title, onclick: () => setAll({ attrs: { ...attrs, [k]: !attrs[k] } }, 'attr'),
   }, label);
   const fontOpts = [['', 'Project font'], ...[...new Set([...FONTS, ...extraFonts])].map(f => [f, (isInstalled(f) ? '' : '⚠ ') + f])];
-  return group('Style',
+  return group(null,
     field('Text color', colorChip(first.fg ?? null, v => setAll({ fg: v }, 'fg'))),
     field('Background', colorChip(first.bg ?? null, v => setAll({ bg: v }, 'bg'))),
     ['box', 'text', 'table'].includes(first.type)
@@ -359,21 +370,113 @@ function styleGroup(objs, single = null) {
       toggle('bold', 'B', 'Bold'), toggle('italic', 'I', 'Italic'), toggle('underline', 'U', 'Underline'),
       toggle('strike', 'S', 'Strikethrough'), toggle('dim', 'D', 'Dim'))),
     field('Font', sel(fontOpts, first.font || '', v => setAll({ font: v || null }, 'font'))),
+    first.type === 'table' ? el('p.hint', {}, (first.header ? 'The header row keeps its own colors, under Properties → Header. ' : '')
+      + 'To style one cell, double-click it.') : null,
+    ['box', 'text'].includes(first.type) && !first.art ? el('p.hint', {}, 'To color part of the text, double-click the object and highlight it.') : null,
   );
+}
+
+// ── Style and Arrange panels ─────────────────────────────────────────────────
+
+// Style changes the selected objects. While you type it changes the
+// highlighted text instead, or with nothing highlighted the table cell
+// you're in. Returns [panel title, rows].
+function stylePanel(sel) {
+  if (!sel.length) return ['Style', [el('p.hint', {}, 'Select something to change its colors, attributes and font.')]];
+  const t = state.editing && editTarget();
+  const range = t && styledRange(t);
+  if (range || t?.cell) return textStyle(t, range);
+  return ['Style', [styleGroup(sel, sel.length === 1 ? sel[0] : null)]];
+}
+
+// The highlighted text Style changes, or null. A table cell's whole text
+// counts as the cell (a double-click highlights it), so its background
+// fills the cell.
+function styledRange(t) {
+  const range = t.obj.art ? null : editRange();
+  return range && t.cell && range[0] === 0 && range[1] === chars(t.frame.text).length ? null : range;
+}
+
+// Change the style of what's being typed into: the highlighted text, else
+// the table cell, else the whole object. False when nothing is being edited.
+// A null value takes a highlighted text's or a cell's own style off.
+export function styleEditing(patch, f = 'swatch') {
+  const t = state.editing && editTarget();
+  if (!t) return false;
+  const o = t.obj, cell = t.cell, range = styledRange(t);
+  if (range) mutate(() => {
+    const spans = styleRange(t.frame.spans, chars(t.frame.text).length, ...range, patch);
+    if (cell) setCellStyle(o, ...cell, { spans }); else o.spans = spans;
+  }, { coalesce: `span-${f}:${o.id}:${cell}:${range}` });
+  else if (cell) mutate(() => {
+    const p = { ...patch };
+    if (patch.attrs) {
+      p.attrs = { ...o.cellStyles?.[cellKey(...cell)]?.attrs };
+      for (const [k, v] of Object.entries(patch.attrs)) { if (v == null) delete p.attrs[k]; else p.attrs[k] = v; }
+    }
+    setCellStyle(o, ...cell, p);
+  }, { coalesce: `cell-${f}:${o.id}:${cell}` });
+  else mutate(() => { Object.assign(o, patch); });
+  return true;
+}
+
+function textStyle(t, range) {
+  const o = t.obj, cell = t.cell;
+  const n = chars(t.frame.text).length;
+  const apply = styleEditing;
+  let shown, title, hint;
+  if (range) {
+    // the highlighted characters, over the object's (or cell's) style
+    const [a, b] = range;
+    const base = cell ? cellStyle(o, ...cell) : { fg: o.fg, bg: o.bg, attrs: o.attrs || {} };
+    const eff = charStyles(t.frame.spans, n).slice(a, b).map(s => ({ fg: s?.fg ?? base.fg, bg: s?.bg ?? base.bg, attrs: { ...base.attrs, ...s?.attrs } }));
+    shown = { fg: eff[0]?.fg ?? null, bg: eff[0]?.bg ?? null, attrs: k => eff.every(s => s.attrs[k]), base };
+    title = 'Style · highlighted text';
+    hint = 'Changes the highlighted characters. “default” gives them the ' + (cell ? 'cell’s' : 'object’s') + ' color again.';
+  } else {
+    // the cell, over its row's style
+    const base = rowStyle(o, cell[0]), eff = cellStyle(o, ...cell);
+    shown = { fg: eff.fg, bg: eff.bg, attrs: k => !!eff.attrs[k], base };
+    title = `Style · row ${cell[0] + 1}, column ${cell[1] + 1}`;
+    hint = 'Changes this cell. Highlight text to change part of it, or press Esc to style the whole table.';
+  }
+  // an attribute set back to what's underneath is taken off
+  const toggle = (k, label, tip) => el('button' + (shown.attrs(k) ? '.on' : ''), {
+    type: 'button', title: tip, onclick: () => { const v = !shown.attrs(k); apply({ attrs: { [k]: v === !!shown.base.attrs[k] ? null : v } }, 'attr'); },
+  }, label);
+  const g = group(null,
+    field('Text color', colorChip(shown.fg, v => apply({ fg: v }, 'fg'))),
+    field('Background', colorChip(shown.bg, v => apply({ bg: v }, 'bg'))),
+    field('Attributes', el('div.seg', {},
+      toggle('bold', 'B', 'Bold'), toggle('italic', 'I', 'Italic'), toggle('underline', 'U', 'Underline'),
+      toggle('strike', 'S', 'Strikethrough'), toggle('dim', 'D', 'Dim'))),
+    el('p.hint', {}, hint),
+  );
+  // the buttons don't take the focus, so typing still goes into the text
+  g.addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
+  return [title, [g]];
+}
+
+function arrangePanel(sel) {
+  if (!sel.length) return [el('p.hint', {}, 'Select something to bring it forward or back, line it up, or move it to another layer.')];
+  return [arrangeGroup(sel.length === 1 ? find(sel[0].id) : null)];
 }
 
 function arrangeGroup(hit) {
   const layers = [...activeTab().layers].reverse();
-  return group('Arrange',
+  return group(null,
     field('Order', el('div.seg', {},
       el('button', { type: 'button', title: 'Bring to front (})', onclick: () => A.arrange(Infinity) }, '⤒'),
       el('button', { type: 'button', title: 'Bring forward (])', onclick: () => A.arrange(1) }, '↑'),
       el('button', { type: 'button', title: 'Send backward ([)', onclick: () => A.arrange(-1) }, '↓'),
       el('button', { type: 'button', title: 'Send to back ({)', onclick: () => A.arrange(-Infinity) }, '⤓'))),
-    field('Align', el('div.seg', {},
-      ...[['left', 'alignLeft', 'Align left'], ['hcenter', 'alignHCenter', 'Center horizontally'], ['right', 'alignRight', 'Align right'],
-        ['top', 'alignTop', 'Align top'], ['vcenter', 'alignVCenter', 'Center vertically'], ['bottom', 'alignBottom', 'Align bottom']]
-        .map(([m, ic, t]) => el('button', { type: 'button', title: t + (state.selection.length < 2 ? ' (on the canvas)' : ''), onclick: () => A.align(m) }, icon(ic, 15))))),
+    // across and up-down in two groups, which wrap in a narrow sidebar
+    field('Align', ...[
+      [['left', 'alignLeft', 'Align left'], ['hcenter', 'alignHCenter', 'Center horizontally'], ['right', 'alignRight', 'Align right']],
+      [['top', 'alignTop', 'Align top'], ['vcenter', 'alignVCenter', 'Center vertically'], ['bottom', 'alignBottom', 'Align bottom']],
+    ].map(list => el('div.seg', {}, ...list.map(([m, ic, t]) => el('button', {
+      type: 'button', title: t + (state.selection.length < 2 ? ' (on the canvas)' : ''), onclick: () => A.align(m),
+    }, icon(ic, 15)))))),
     hit ? field('Layer', sel(layers.map(l => [l.id, l.name]), hit.layer.id, v => A.moveToLayer(v))) : null,
     field('', el('button', { type: 'button', onclick: () => hooks.saveSnippet?.() }, 'Save as snippet')),
   );
@@ -385,8 +488,7 @@ function multiProps(sel) {
       iconBtn('group', 'Group (Ctrl+G)', A.group),
       iconBtn('copy', 'Duplicate (Ctrl+D)', () => A.duplicate()),
       iconBtn('trash', 'Delete (Del)', A.deleteSelection)),
-    styleGroup(sel),
-    arrangeGroup(null),
+    el('p.hint', {}, 'Style changes the colors of all of them, and Arrange lines them up.'),
   ];
 }
 
@@ -648,12 +750,13 @@ export function initPanels() {
     queueProps(); queueLayers(); renderStatus();
   });
   on('doc', () => {
-    if (!typingInProps()) queueProps();
+    queueProps();
     queueLayers();
     renderStatus();
   });
   on('project', () => { expanded.clear(); queueProps(); queueLayers(); });
   on('tab', () => { queueProps(); queueLayers(); });
+  on('editing', queueProps);
   on('tool', () => { renderToolbar(); renderOptions(); });
   on('pointer', renderStatus);
   panelBody('props').addEventListener('focusout', () => setTimeout(() => {

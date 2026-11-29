@@ -2,7 +2,7 @@
 // text layout. Pure functions only (no DOM) so it runs in Node tests too.
 // See docs/FORMAT.md for the file format.
 
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 
 let counter = 0;
 export function uid() {
@@ -87,7 +87,7 @@ export function makeBox(x, y, w, h, opts = {}) {
     ...base(), type: 'box', x, y, w, h,
     border: 'single', borderChars: null, borderFg: null, fill: null,
     title: '', titleAlign: 'left',
-    text: '', align: 'left', valign: 'top', padding: 1, autoSize: false, transparent: false,
+    text: '', spans: [], align: 'left', valign: 'top', padding: 1, autoSize: false, transparent: false,
     ...opts,
   };
 }
@@ -97,7 +97,7 @@ export function makeText(x, y, text = '', opts = {}) {
     ...base(), type: 'text', x, y, w: 1, h: 1,
     border: 'none', borderChars: null, borderFg: null, fill: null,
     title: '', titleAlign: 'left',
-    text, align: 'left', valign: 'top', padding: 0, autoSize: true, transparent: false,
+    text, spans: [], align: 'left', valign: 'top', padding: 0, autoSize: true, transparent: false,
     ...opts,
   };
   if (o.autoSize) fitText(o);
@@ -130,7 +130,7 @@ export function makeTable(x, y, cols = 3, rows = 3, opts = {}) {
     cells: Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => r === 0 ? `Column ${c + 1}` : '')),
     aligns: Array(cols).fill('left'),
     border: 'single', borderFg: null, header: true, headerFg: null, headerBg: null,
-    colLines: true, rowLines: false, padding: 1,
+    colLines: true, rowLines: false, padding: 1, cellStyles: {},
     ...opts,
   };
   return t;
@@ -413,6 +413,121 @@ export function indexAtCell(o, cx, cy) {
   return best.start + Math.max(0, Math.min(best.end - best.start, col));
 }
 
+// The word (or run of spaces or punctuation) at text index `i` → [start, end].
+export function wordAt(text, i) {
+  const cs = chars(text);
+  const kind = k => cs[k] === '\n' ? 0 : /[\p{L}\p{N}_]/u.test(cs[k]) ? 1 : /\s/.test(cs[k]) ? 2 : 3;
+  if ((i >= cs.length || cs[i] === '\n') && i > 0 && cs[i - 1] !== '\n') i--;
+  if (i >= cs.length || cs[i] === '\n') return [i, i];
+  let a = i, b = i + 1;
+  while (a > 0 && kind(a - 1) === kind(i)) a--;
+  while (b < cs.length && kind(b) === kind(i)) b++;
+  return [a, b];
+}
+
+// Cells (relative to the frame) covered by the characters from index a to b,
+// for drawing a text selection. A line break shows as a cell at its line's end.
+export function rangeCells(o, a, b) {
+  const ins = frameInset(o);
+  const iw = o.w - ins.x * 2, ih = o.h - ins.y * 2;
+  const { chars: cs, rows } = layoutText(o.text || '', iw, ih, { wrap: !o.autoSize, align: o.align, valign: o.valign });
+  const at = laidIndex(o.text || '');
+  const A = at[a] ?? a, B = at[b] ?? b;
+  const out = [];
+  for (const r of rows) {
+    if (r.y >= ih) break;
+    const x = i => r.x + i - r.start;
+    for (let i = Math.max(r.start, A); i < Math.min(r.end, B); i++) if (x(i) >= 0 && x(i) < iw) out.push({ x: ins.x + x(i), y: ins.y + r.y });
+    // the line break, or the space the line wraps at
+    if ((r.soft || cs[r.end] === '\n') && r.end >= A && r.end < B && x(r.end) <= iw) out.push({ x: ins.x + x(r.end), y: ins.y + r.y });
+  }
+  return out;
+}
+
+// Where each character of `text` lands after layoutText turns tabs into 4 spaces.
+function laidIndex(text) {
+  const out = [];
+  let k = 0;
+  for (const c of chars(text)) { out.push(k); k += c === '\t' ? 4 : 1; }
+  out.push(k);
+  return out;
+}
+
+// ── Text styles ──────────────────────────────────────────────────────────────
+// `spans` color parts of a text: [{ start, end, fg, bg, attrs }], indexes into
+// chars(text), the end not included. A span sets only what it overrides, and
+// its attrs only the attributes it changes ({ bold: true }).
+
+// Each character's style: what the spans set ({ fg, bg, attrs }), or null.
+export function charStyles(spans, n) {
+  const out = new Array(n).fill(null);
+  for (const s of spans || []) {
+    for (let i = Math.max(0, s.start | 0); i < Math.min(n, s.end | 0); i++) {
+      const c = out[i] = { ...out[i] };
+      if (s.fg != null) c.fg = s.fg;
+      if (s.bg != null) c.bg = s.bg;
+      if (s.attrs) c.attrs = { ...c.attrs, ...s.attrs };
+    }
+  }
+  return out;
+}
+
+// Styles per character → spans, joining neighbours that look the same.
+export function packSpans(styles) {
+  const out = [];
+  styles.forEach((s, i) => {
+    if (!s || !Object.keys(s).length) return;
+    const last = out[out.length - 1];
+    const { start, end, ...prev } = last || {};
+    if (last && end === i && JSON.stringify(prev) === JSON.stringify(s)) last.end = i + 1;
+    else out.push({ start: i, end: i + 1, ...structuredClone(s) });
+  });
+  return out;
+}
+
+// Spans with `patch` ({ fg }, { bg } or { attrs: { bold: true } }) applied to
+// the characters from a to b of a text n characters long. A null value takes
+// the override off, so the text shows the object's own style again.
+export function styleRange(spans, n, a, b, patch) {
+  const styles = charStyles(spans, n);
+  for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
+    const s = { ...styles[i] };
+    for (const k of ['fg', 'bg']) if (k in patch) { if (patch[k] == null) delete s[k]; else s[k] = patch[k]; }
+    if (patch.attrs) {
+      const at = { ...s.attrs };
+      for (const [k, v] of Object.entries(patch.attrs)) { if (v == null) delete at[k]; else at[k] = v; }
+      if (Object.keys(at).length) s.attrs = at; else delete s.attrs;
+    }
+    styles[i] = Object.keys(s).length ? s : null;
+  }
+  return packSpans(styles);
+}
+
+// Spans moved along with an edit from `before` to `after`. The edit is found by
+// comparing the two; `caret` (where the caret ends up in `after`) says where
+// it was when that's ambiguous, as when typing a letter next to the same
+// letter. New characters take the style of the first one they replace, else
+// of the one before them, like typing in a word processor.
+export function retext(before, after, spans, caret = null) {
+  if (!spans?.length) return [];
+  const a = chars(before), b = chars(after);
+  const n = Math.min(a.length, b.length);
+  let p = 0, s = 0;
+  const pre = lim => { while (p < lim && a[p] === b[p]) p++; };
+  const suf = lim => { while (s < lim && a[a.length - 1 - s] === b[b.length - 1 - s]) s++; };
+  if (caret == null) { pre(n); suf(n - p); }
+  else { suf(Math.max(0, Math.min(n, b.length - caret))); pre(n - s); }
+  const st = charStyles(spans, a.length);
+  const like = a.length - s > p ? st[p] : p > 0 ? st[p - 1] : st[0] ?? null;
+  return packSpans([...st.slice(0, p), ...Array(b.length - p - s).fill(like), ...st.slice(a.length - s)]);
+}
+
+// The styles layoutText's characters get (it turns a tab into 4 spaces).
+export function laidStyles(text, spans) {
+  const cs = chars(text), st = charStyles(spans, cs.length);
+  return cs.flatMap((c, i) => c === '\t' ? [st[i], st[i], st[i], st[i]] : [st[i]]);
+}
+
 // ── Tables ───────────────────────────────────────────────────────────────────
 // colWidths/rowHeights are the cell sizes; borders and divider lines add one
 // cell each. A header row always gets a line under it; `rowLines` adds lines
@@ -440,6 +555,8 @@ export function tableLayout(o) {
 }
 
 // The cell at (x, y); a point on a divider counts as the cell before it.
+export const cellKey = (r, c) => r + ',' + c;
+
 export function tableCellAt(o, x, y) {
   const t = tableLayout(o);
   let c = 0, r = 0;
@@ -456,8 +573,32 @@ export function cellFrame(o, r, c) {
     x: t.xs[c], y: t.ys[r], w: o.colWidths[c], h: o.rowHeights[r],
     border: 'none', padding: Math.min(o.padding ?? 1, Math.floor((o.colWidths[c] - 1) / 2)),
     align: o.aligns?.[c] || 'left', valign: 'top', autoSize: false,
-    text: o.cells[r]?.[c] ?? '',
+    text: o.cells[r]?.[c] ?? '', spans: o.cellStyles?.[cellKey(r, c)]?.spans || [],
   };
+}
+
+// A table row's style: the header row has its own colors and is bold, the
+// other rows take the table's.
+export function rowStyle(o, r) {
+  return o.header && r === 0 ? { fg: o.headerFg ?? null, bg: o.headerBg ?? null, attrs: { bold: true } }
+    : { fg: o.fg ?? null, bg: o.bg ?? null, attrs: { ...o.attrs } };
+}
+
+// A cell's style: its row's, with the cell's own on top.
+export function cellStyle(o, r, c) {
+  const row = rowStyle(o, r), own = o.cellStyles?.[cellKey(r, c)] || {};
+  return { fg: own.fg ?? row.fg, bg: own.bg ?? row.bg, attrs: { ...row.attrs, ...own.attrs } };
+}
+
+// Change one cell's style ({ fg, bg, attrs, spans }); a null or empty field
+// is taken off, so the cell shows its row's style again.
+export function setCellStyle(o, r, c, patch) {
+  const k = cellKey(r, c);
+  const s = { ...o.cellStyles?.[k], ...patch };
+  for (const f of Object.keys(s)) if (s[f] == null || (typeof s[f] === 'object' && !Object.keys(s[f]).length)) delete s[f];
+  o.cellStyles = { ...o.cellStyles };
+  if (Object.keys(s).length) o.cellStyles[k] = s;
+  else delete o.cellStyles[k];
 }
 
 // Where each column's right edge and each row's bottom edge sit, in
@@ -499,6 +640,10 @@ export function resizeTable(o, cols, rows) {
   while (o.cells.length < rows) o.cells.push([]);
   o.cells.length = rows;
   o.cells = o.cells.map(row => { row = row.slice(0, cols); while (row.length < cols) row.push(''); return row; });
+  for (const k of Object.keys(o.cellStyles || {})) {
+    const [r, c] = k.split(',').map(Number);
+    if (!(r < rows && c < cols)) delete o.cellStyles[k];
+  }
   return o;
 }
 

@@ -2,7 +2,7 @@
 
 import { el, $, toast, prompt, modal, pickFile, download, slug } from './ui.js';
 import { icon } from './icons.js';
-import { state, on, emit, mutate, selected, setBrush, findDeep } from './state.js';
+import { state, on, emit, mutate, selected, setBrush } from './state.js';
 import { walk, chars, fitText, makeText } from './model.js';
 import { THEMES } from './themes.js';
 import { SLOTS, SLOT_GROUPS, resolveColor, parseThemeFile, paletteToToml } from './palette.js';
@@ -13,7 +13,7 @@ import { measureFont, paintGrid } from './render.js';
 import { storage } from './storage.js';
 import * as A from './actions.js';
 import { insertIntoEditing } from './tools.js';
-import { hooks } from './panels.js';
+import { hooks, styleEditing } from './panels.js';
 import { setHeader, showPanel, panelBody } from './sidebar.js';
 
 let editColors = false;
@@ -67,11 +67,7 @@ function allThemes() {
 
 function applySwatch(key, asBg) {
   const field = asBg ? 'bg' : 'fg';
-  if (state.editing) {
-    const o = findDeep(state.editing.id)?.obj;
-    if (o) mutate(() => { o[field] = key; });
-    return;
-  }
+  if (styleEditing({ [field]: key })) return;   // the text or cell being typed into
   const sel = selected();
   if (sel.length) {
     const leafs = [];
@@ -206,7 +202,7 @@ export const GLYPH_SETS = [
   ['Box drawing', '─│┌┐└┘├┤┬┴┼━┃┏┓┗┛┣┫┳┻╋═║╔╗╚╝╠╣╦╩╬╒╕╘╛╞╡╤╧╪╓╖╙╜╟╢╥╨╫╭╮╰╯╌╎┄┆┈┊╍╏┅┇╴╵╶╷╸╹╺╻╱╲╳'],
   ['Blocks & shades', '█▓▒░▀▄▌▐▁▂▃▅▆▇▏▎▍▋▊▉▔▕▖▗▘▝▙▚▛▜▞▟■□▪▫▬▭▮▯'],
   ['Geometric', '●○◉◎◌◍◐◑◒◓◔◕◆◇◈◊▲△▼▽◀◁▶▷►◄▸◂▴▾▹◃▵▿★☆✦✧✪⬤⬡⬢◢◣◤◥'],
-  ['Arrows', '←↑→↓↔↕↖↗↘↙⇐⇑⇒⇓⇔⇕⟵⟶⟷↩↪↺↻➜➤↵⏎⇥⇤⤒⤓⇞⇟'],
+  ['Arrows', '←↑→↓↔↕↖↗↘↙⇐⇑⇒⇓⇔⇕⟵⟶⟷↩↪↺↻➜➤◀▶◄►❮❯⮜⮞⮘⮚↵⏎⇥⇤⤒⤓⇞⇟'],
   ['Symbols', '✓✔✗✘✕✖•·∙…※§¶†‡°±×÷≈≠≤≥∞√∑πµΩ⌘⌥⇧⌃⎋⌫⏻♥♦♣♠☀☁☂⚡⚠♪♫❯❮›‹»«│¦'],
   ['Spinners', '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒◴◷◶◵⣾⣽⣻⢿⡿⣟⣯⣷◢◣◤◥⠁⠂⠄⡀⢀⠠⠐⠈'],
   ['Braille', range(0x2800, 0x28ff)],
